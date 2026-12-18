@@ -200,23 +200,93 @@ The EOCD record is the standard 22-byte ZIP end record with the HKI signature:
 Extraction locates the EOCD by scanning backwards for the signature and then
 walks the central directory using its offset and entry count.
 
-## 6. Encryption fields (overview)
+## 6. Encryption
 
-HKI encryption is per-entry and chunk-level:
+HKI encryption is per-entry and chunk-level. The implementation matches the
+FlexCompress cipher framework used by WinHKI 1.84 and UnHKI 1.2a.
 
-* Local/central flags bit 0 and the HKI data header indicate password usage.
-* `header+22` holds the encryption algorithm ID; `0xFFFF` means plaintext.
-* When encrypted, field `header+24` is the CRC-32 of the 16-byte plaintext
-  random block stored encrypted in `header+28..43`. A reader decrypts that
-  16-byte block with the password-derived key and verifies its CRC before
-  decrypting chunks.
-* Chunk bodies are encrypted after compression (or raw if stored mode) using
-  the same cipher and key. Chunk length fields remain in plaintext.
-* The cipher algorithm IDs map to the FlexCompress `TFXCCryptoAlgorithm`
-  cipher implementations (DES/3DES/Blowfish/Rijndael/Twofish families).
-* Passwords are converted into keys by the FlexCompress cipher framework; the
-  exact key derivation and per-cipher block/chaining details are described in
-  the source implementation when encryption support is enabled.
+### 6.1 Encrypted fields and filenames
 
-Encrypted archives are not supported by this build at the time of this
-document's initial revision.
+* An encrypted entry has `header+22` set to an algorithm ID (table below);
+  unencrypted entries use `0xFFFF`.
+* When a password is set, WinHKI writes flags bit 0 in the local header and
+  central directory, and encrypts the **filename bytes** (both local-header
+  filename and central-directory filename) with algorithm ID 1 (Rijndael-256)
+  using the fixed password string `101007681`. The filename length is
+  unchanged. The fixed password is the decimal formatting of the HKI EOCD
+  signature value `0x06054141` (101007681).
+* `header+24` is the standard CRC-32 (zlib polynomial, reflected, initial/final
+  complement as in `common.c`) of the 16-byte plaintext random verifier.
+* `header+28..43` is that 16-byte random block encrypted in place with the
+  entry's chosen algorithm ID and the user password.
+* Chunk bodies are encrypted after compression (or raw in stored mode) using
+  the same algorithm ID and user password. The 4-byte chunk length remains
+  plaintext. Each chunk is encrypted independently with a freshly initialized
+  cipher state (the same initial state as the verifier).
+* The HKI header CRC-32 at `header+12` remains the CRC-32 of the uncompressed
+  file data.
+
+### 6.2 Algorithm IDs
+
+| ID | FlexCompress name | Cipher | Password hash | Max key size |
+|----|-------------------|--------|---------------|--------------|
+| 0  | `caRijndael_128`  | Rijndael/AES-128 | RipeMD-128 | 32 |
+| 1  | `caRijndael_256`  | Rijndael/AES-256 | RipeMD-256 | 32 |
+| 2  | `caDES_Single`    | DES (8-byte block) | RipeMD-128 | 8 |
+| 3  | `caDES_Triple`    | 3TDES (24-byte block) | RipeMD-128 | 24 |
+| 4  | `caBlowfish`      | Blowfish | RipeMD-256 | 56 (digest is 32) |
+| 5  | `caTwofish_128`   | Twofish-128 | RipeMD-128 | 32 |
+| 6  | `caTwofish_256`   | Twofish-256 | RipeMD-256 | 32 |
+| 7  | `caSquare`        | Square | RipeMD-128 | 16 |
+
+The password is hashed as raw AnsiString bytes (no terminator). The cipher key
+is the first `min(hash_digest_length, max_key_size)` bytes of the digest; for
+ciphers expecting a fixed larger key (for example 3TDES with a 16-byte hash
+digest, or AES-128 with a 32-byte digest) the cipher's own key setup uses the
+truncated length / zero pads as appropriate.
+
+### 6.3 Chaining mode and initialization
+
+FlexCompress resets the working buffers on every key setup. The wrapper passes
+the `+0x30` buffer as an IV argument during its second key setup, leaving both
+the current state and IV buffers at `0xFF` repeated for the cipher block size.
+Consequently each verifier/chunk operation starts with `S = FF...FF` (block
+size bytes) and mode 0 is used:
+
+* Full block encryption: `C = E(P XOR S)`, then `S = C XOR S`.
+* Partial final block (`r < block_size`, encryption): `T = E(S)`,
+  `C[0..r-1] = P[0..r-1] XOR T[0..r-1]`, then `S = T XOR S`.
+* Full block decryption: `P = D(C) XOR S`, then `S = C XOR S`.
+* Partial final block decryption is the same XOR stream operation as partial
+  encryption: `T = E(S)`, `P[0..r-1] = C[0..r-1] XOR T[0..r-1]`,
+  `S = T XOR S`.
+
+Cipher block sizes are 16 (Rijndael/Twofish/Square), 8 (Blowfish/1DES), and
+24 (3TDES).
+
+### 6.4 Cipher interoperability details
+
+The WinHKI/UnHKI cipher code is largely standard, with a few implementation
+specifics required for interoperability:
+
+* **Rijndael-256**: the FlexCompress key expansion contains an extra XOR pass
+  around the AES-256 mid-expansion `SubWord` step (it computes cumulative
+  words `B[1..7]` from old words, XORs `SubWord(B[3])` into `B[4]`, then
+  cumulatively XORs `B[5..7]` again). Rijndael-128 expansion is standard AES.
+* **3TDES**: the cipher processes three 8-byte DES blocks in parallel on each
+  stage. Encryption applies `E(K0)`, swaps bytes 4..7 with bytes 8..11,
+  applies `D(K1)`, repeats the same swap, then applies `E(K2)`. Decryption
+  reverses this with `D(K2)`, same swap, `E(K1)`, same swap, `D(K0)`. The
+  swap routine intends to swap dwords 1/2 and 3/4, but the second dword swap
+  is a no-op due to a code bug, so each swap call only exchanges bytes
+  4..7 with bytes 8..11. Keys are bytes 0..7 = K0, 8..15 = K1, 16..23 = K2
+  (zero-padded for a 16-byte digest).
+* **Twofish**: key expansion uses
+  `K[2i+1] = ROL32(A + (B >> 1), 9)` instead of the standard
+  `ROL32(A + 2*B, 9)` (where `B = ROL32(h((2i+1)*rho, Mo), 8)`); this matches
+  WinHKI/UnHKI output. The remaining Twofish h/g/S-box/key schedule constants
+  are standard.
+* **Blowfish, DES, Square** use their standard algorithms and tables.
+
+A reader verifies `CRC32(decrypt(header+28..43)) == header+24` before
+decrypting and decompressing any chunks.

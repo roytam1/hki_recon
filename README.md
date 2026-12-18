@@ -9,6 +9,10 @@ supporting creation and extraction of all three native HKI compression types:
 | HKI2 | 252 | 2 | PPMd (var. H) |
 | HKI3 | 254 | 0 | zlib deflate |
 
+Password-based encryption/decryption of all eight WinHKI cipher types is
+included (Rijndael/AES-128/256, DES, Triple-DES, Blowfish, Twofish-128/256 and
+Square) with RipeMD-128/RipeMD-256 key derivation.
+
 No external libraries are required. The implementation is strict C89 and
 builds with MinGW GCC (`mingw32-make`) and with MSVC 6 (`cl /TC`).
 
@@ -27,16 +31,17 @@ With MSVC 6:
 
 ```bat
 call "C:\Program Files (x86)\Microsoft Visual Studio\VC98\Bin\VCVARS32.BAT"
-cl /nologo /TC /O2 hki.c common.c deflate.c bzip2.c ppmd.c /Fehki.exe
+cl /nologo /TC /O2 hki.c common.c deflate.c bzip2.c ppmd.c crypto.c ripemd.c ^
+   aes.c des.c blowfish.c twofish.c square.c /Fehki.exe
 ```
 
 ## Usage
 
 ```text
-hki c [-1|-2|-3] archive.hki file...   create HKI1/HKI2/HKI3 archive
-hki x archive.hki [dir] [-C dir]       extract archive
-hki l archive.hki                      list archive
-hki t archive.hki                      test archive (extract and verify)
+hki c [-1|-2|-3] [-p password] [-E algo] archive.hki file...
+hki x archive.hki [dir] [-C dir] [-p password]
+hki l archive.hki
+hki t archive.hki [-p password]
 ```
 
 Options may be placed before or after the command:
@@ -47,6 +52,10 @@ Options may be placed before or after the command:
 * `-0`, `--store` - store entries without compression (method 255)
 * `-o file`, `--output file` - specify output archive name
 * `-C dir`, `-d dir`, `--dir dir` - specify extraction directory
+* `-p password`, `--password password` - encrypt on create / decrypt on extract
+* `-E algo`, `--encrypt-algo algo`, `--crypto algo` - choose cipher for `c`:
+  `0`/`aes128`, `1`/`aes256`, `2`/`des`, `3`/`3des`, `4`/`blowfish`
+  (default), `5`/`twofish128`, `6`/`twofish256`, `7`/`square`
 
 Directories passed to `c` are added recursively. Files are stored with their
 relative paths using `/` separators; absolute input paths are stored under
@@ -62,6 +71,8 @@ hki l test.hki
 hki x test.hki outdir
 hki t test.hki
 hki x test.hki -C outdir
+hki c -3 -p secret -E aes256 protected.hki secret.txt
+hki x protected.hki -C outdir -p secret
 ```
 
 ## Archive format summary
@@ -92,5 +103,8 @@ The container is WinHKI's ZIP-like format:
 * End of central directory is the standard 22-byte record with the HKI
   signature (and optional comment).
 
-Encrypted entries are detected and rejected; all unencrypted standard HKI
-archives (HKI1/HKI2/HKI3) are supported.
+When an archive entry has flags bit 0 / an HKI encryption method ID, the
+filename is encrypted with FlexCompress's fixed filename password
+(`101007681`) using Rijndael-256; this is handled transparently. Chunk bodies
+and the 16-byte header verifier are encrypted with the user password and the
+algorithm ID from HKI header offset +22. See `FORMAT.md` for details.
