@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create patched analysis copies of WinHKI 1.3e and WinHKI 1.84.
+"""Create patched analysis copies of WinHKI 1.3e, WinHKI 1.84 and WinHKI 1.2f.
 
 The patched binaries are written to a separate output directory; files under
 ``orig/`` are only read and never modified.
@@ -15,6 +15,17 @@ Patches:
     - Skip the signature registration warning in TfrmAdd_btnOKClick.
     - Make the Signature-tab Register button (TfrmAdd_Button4Click) a no-op,
       since the freeware build only contains a registration message there.
+
+  winhki12f_unpacked.exe (reconstructed WinHKI V1.2f Freeware)
+    - Allow HKI2/HKI3 selection by skipping the registration/reset block in
+      TfrmAdd_rgComprAlgClick.
+    - Map HKI1/HKI2/HKI3 to compression algorithms 1/2/0 (bzip2/PPMd/deflate).
+    - Skip both random 1-in-5 registration nags (TfrmAdd_btnOKClick and
+      Tfrm2add_btnOKClick).
+    - Skip both signature registration warnings (TfrmAdd_btnOKClick and
+      Tfrm2add_btnOKClick).
+    - Make both Signature-tab Register buttons (TfrmAdd_Button4Click and
+      Tfrm2add_Button4Click) no-ops.
 
   WinHKI.exe (WinHKI V1.84)
     - Point the initial license-status string at the existing
@@ -67,6 +78,56 @@ PATCHES = {
         Patch(
             "stub signature Register button (TfrmAdd_Button4Click)",
             0x136A48,
+            "558bec",
+            "31c0c3",
+        ),
+    ],
+    "winhki12f_unpacked.exe": [
+        Patch(
+            "allow HKI2/HKI3 selection (TfrmAdd_rgComprAlgClick)",
+            0x105FA7,
+            "8b45fc8b80",
+            "e9b2000000",
+        ),
+        Patch(
+            "map HKI1/HKI2 to bzip2/PPMd, keep HKI3 deflate (TfrmAdd_btnOKClick)",
+            0x103CA6,
+            "83e801730cb201",
+            "83f802730c4092",
+        ),
+        Patch(
+            "remove random 1-in-5 registration nag (TfrmAdd_btnOKClick)",
+            0x10358D,
+            "753d",
+            "eb3d",
+        ),
+        Patch(
+            "remove random 1-in-5 registration nag (Tfrm2add_btnOKClick)",
+            0x0F1611,
+            "753d",
+            "eb3d",
+        ),
+        Patch(
+            "remove signature registration warning (TfrmAdd_btnOKClick)",
+            0x1036E5,
+            "753d",
+            "eb3d",
+        ),
+        Patch(
+            "remove signature registration warning (Tfrm2add_btnOKClick)",
+            0x0F1769,
+            "753d",
+            "eb3d",
+        ),
+        Patch(
+            "stub signature Register button (TfrmAdd_Button4Click)",
+            0x106328,
+            "558bec",
+            "31c0c3",
+        ),
+        Patch(
+            "stub signature Register button (Tfrm2add_Button4Click)",
+            0x0F3C2C,
             "558bec",
             "31c0c3",
         ),
@@ -154,9 +215,19 @@ def main(argv=None):
     os.makedirs(output_dir, exist_ok=True)
 
     for exe_name, patches in PATCHES.items():
+        src_path = os.path.join(source_dir, exe_name)
+        dst_name = exe_name
+        if exe_name == "winhki12f_unpacked.exe":
+            alt_path = os.path.join(source_dir, "patched", exe_name)
+            if not os.path.isfile(src_path) and os.path.isfile(alt_path):
+                src_path = alt_path
+            dst_name = "winhki12f_unlocked.exe"
+        if exe_name == "winhki12f_unpacked.exe" and not os.path.isfile(src_path):
+            print("Note: %s not found; skipped 1.2f patches" % src_path)
+            continue
         patch_binary(
-            os.path.join(source_dir, exe_name),
-            os.path.join(output_dir, exe_name),
+            src_path,
+            os.path.join(output_dir, dst_name),
             patches,
         )
 
